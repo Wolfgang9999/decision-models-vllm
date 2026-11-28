@@ -1,7 +1,7 @@
 name: image
 on:
   push:
-    branches: [main, release-v2, hopper-fa3]
+    branches: [main, release-v2, hopper-fa3, groundhog]
     paths: [Dockerfile, overlay/**, install_overlay.py, .github/workflows/image.yml]
   workflow_dispatch:
 permissions:
@@ -29,6 +29,6 @@ jobs:
           # :latest only from main; other branches get :<branch> (e.g. :hopper-fa3).
           if [ "$GITHUB_REF_NAME" = main ]; then MOVING=latest; else MOVING=${GITHUB_REF_NAME//\//-}; fi
           docker build -t $IMAGE:$MOVING -t $IMAGE:vllm-${PIN:0:9}-${GITHUB_SHA::7} .
-          docker run --rm --entrypoint python3 $IMAGE:$MOVING -c "import vllm.model_executor.models.qwen3_5_slot, vllm.v1.core.sched.prefix_lm_scheduler; print('overlay import ok')"
+          docker run --rm --entrypoint python3 $IMAGE:$MOVING -c "import vllm.model_executor.models.qwen3_5_slot, vllm.model_executor.models.gemma4_slot, vllm.v1.attention.ops.prefix_lm_hd512, vllm.v1.core.sched.prefix_lm_scheduler; print('overlay import ok')"
           docker inspect --format 'entrypoint={{json .Config.Entrypoint}}' $IMAGE:$MOVING
           docker push --all-tags $IMAGE

@@ -1,7 +1,7 @@
 # Base Labs decision models (joey-1, elephant-1) on vLLM: the pinned vLLM nightly image plus a Python-only overlay of
 # open PRs (see README). Nothing is compiled; the overlay layer is a few hundred KB. The entrypoint stays the base
 # image's `vllm serve`, so this is a drop-in replacement for vllm/vllm-openai (Helm charts, `docker run IMAGE MODEL`).
-ARG VLLM_COMMIT=be47189f37f6162991366ff6b91539f6e9d1f432
+ARG VLLM_COMMIT=70b67cf80585b671b57ea748232ff6c68e7ba4d7
 FROM vllm/vllm-openai:nightly-${VLLM_COMMIT}
 COPY overlay /opt/decision/overlay
 COPY install_overlay.py /opt/decision/install_overlay.py

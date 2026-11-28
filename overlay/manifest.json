@@ -1,22 +1,19 @@
 {
-  "vllm_commit": "be47189f37f6162991366ff6b91539f6e9d1f432",
+  "vllm_commit": "70b67cf80585b671b57ea748232ff6c68e7ba4d7",
   "base_sha256": {
-    "vllm/config/model.py": "11f48787bcb689a916ae5148ebb9710e3becd782bbd509c06349357bc61c00fd",
-    "vllm/entrypoints/openai/decisions/question_types.py": "29fe2690afc8498c807a53699e0a660b31c062cb5f00c1085e68b22351f02417",
-    "vllm/entrypoints/openai/decisions/slot_prompt.py": null,
-    "vllm/entrypoints/openai/decisions/state.py": "0bedf03db4c424b7d3c9a2a19c8bd58aa563dc8281edd8ee3375b7ad36a2dea0",
-    "vllm/entrypoints/openai/decisions/strategies.py": "c31c5e8284714e71e2d232685eb1f868f960eef4f9de4ca088ba15ae732f6721",
-    "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py": "511093051d2ad41206add6b905d999f0c75e193672e6553056581e2a3753078a",
-    "vllm/model_executor/models/config.py": "63177c857cafa733f8a28ca97a42ca215b2e93259aecf3befed76e9ea34f8832",
-    "vllm/model_executor/models/qwen3_5_slot.py": null,
-    "vllm/model_executor/models/registry.py": "d7ea3a59661936975106aaef5d08dae9ef57416e2dce3a33344c6df92dcda857",
-    "vllm/platforms/cuda.py": "d4e3fbba5f04ac1bc218326c2ab2cf6bdfd24903be49f422096111680bd892a3",
-    "vllm/sampling_params.py": "b72fe9f3dd5ce2e26f1494f59f428474041ee350b2ee5d03bac6efa23a8e4947",
-    "vllm/third_party/flash_linear_attention/ops/chunk.py": "c105ead259e86aedc248c53e7c4cef07034d0ff12da608d80265d1dd0990803f",
-    "vllm/third_party/flash_linear_attention/ops/chunk_delta_h.py": "e900d52b8ab8e4479c21908176fd80b0ae6a4b8a194b213f02a029993d885d30",
-    "vllm/transformers_utils/model_arch_config_convertor.py": "4e24a495bd3b52631701970602647026890c896e25f97a5d4e33f99414d4d1cc",
-    "vllm/v1/attention/backends/gdn_attn.py": "4924f109591ab8d2b57ba08da1e2b862c05af41fc90466f253c6f87f702c2aa9",
-    "vllm/v1/attention/backends/triton_attn.py": "abe3fe86d2364cb81de68c081cc1f31c9637be9d2e7601e0abca3c7e3d63c872",
-    "vllm/v1/core/sched/prefix_lm_scheduler.py": null
+    "vllm/entrypoints/openai/decisions/strategies.py": "0acd56b4d0eaf2cf3e583abbbf0935849ea767313f3c24bc98162160f6b8d58a",
+    "vllm/model_executor/models/config.py": "63bb6d96d52fe09eff0f577eb8fe8e7d68f887544d575c8dccf64dfa6edcaf74",
+    "vllm/model_executor/models/gemma4_slot.py": null,
+    "vllm/model_executor/models/qwen3_5_slot.py": "8e088e35f98c9a3467a3be246031e67d7227e09c136e637405926574f4ae1271",
+    "vllm/model_executor/models/registry.py": "7b27941ef509b397c9fbd828f2dd2ef27d1795f1bb825868fd19d35029c8dbb7",
+    "vllm/model_executor/models/slot_decision.py": null,
+    "vllm/transformers_utils/model_arch_config_convertor.py": "c580d382569139312cf9d491bac8e460ca246fc554459f15d8c1a295d0240e2b",
+    "vllm/v1/attention/backends/doc_range_segments.py": null,
+    "vllm/v1/attention/backends/flash_attn.py": "2bddc72b371695098a67836f1746264dca1a4cc50c74ba87fe1a6e6e43d38427",
+    "vllm/v1/attention/backends/flashinfer.py": "02aaa9dce36e676a2099e8f445f430e7d6b6e9e75b731b3b27af089ca3278855",
+    "vllm/v1/attention/backends/triton_attn.py": "8f80fcc3a89755082d46d21c9bf1851974911011bf26a995345658feb94a4466",
+    "vllm/v1/attention/ops/prefix_lm_hd512.py": null,
+    "vllm/v1/core/sched/prefix_lm_scheduler.py": "d119160698df91d63850427d7f000746986106165bc68bb84ba9d2bae0636bd3",
+    "vllm/vllm_flash_attn/flash_attn_interface.py": "bdebedc630c836710ecf5d0c2c6f32bb216ed32f9719c4923752ea39902e6871"
   }
 }

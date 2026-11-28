@@ -16,6 +16,15 @@ only the URL changes for existing clients.
 > **Status:** support for these models is not in a vLLM release yet. This repo pins a vLLM nightly and adds the open
 > pull requests listed below as a Python-only overlay. When they are released, upstream `vllm serve` will do the same.
 
+> **Branch `groundhog` (image `ghcr.io/wolfgang9999/decision-models-vllm:groundhog`):** vLLM nightly `70b67cf8` plus
+> [vllm#69478](https://github.com/vllm-project/vllm/pull/69478) (Gemma 4 slot decision models: bison-1, groundhog-1)
+> and [vllm#70518](https://github.com/vllm-project/vllm/pull/70518) (two-pass head_dim-512 PrefixLM attention on A100).
+> It serves [baselabs/groundhog-1](https://huggingface.co/baselabs/groundhog-1) and the INT8
+> [divg07/groundhog-1-W8A8](https://huggingface.co/divg07/groundhog-1-W8A8). On A100:
+> `--language-model-only --max-model-len 24576 --attention-config '{"backend":"TRITON_ATTN","backend_per_kind":{"sliding_window":"FLASH_ATTN"}}'`,
+> and for the INT8 checkpoint `VLLM_TUNED_CONFIG_FOLDER=<model dir>/vllm_moe_config`. joey-1 and elephant-1 run on
+> this image too, but without #65222's FlashAttention-2 prefill; use `:latest` for them.
+
 ## Results at a glance
 
 Decisions per second (one decision = one answered question), cold states, against OneJev, the runtime the model cards
