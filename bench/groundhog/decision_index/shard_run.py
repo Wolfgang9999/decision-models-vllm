@@ -7,8 +7,15 @@ import json, sys, zlib
 from multiprocessing import Process
 from pathlib import Path
 
+from decision_index.engines import http as kit_http
 from decision_index.runner import run
 from decision_index.suite.io import Suite
+
+# vLLM's /v1/systemone refuses an over-length prompt with "... exceeds max_model_len=N; nothing is truncated", which
+# the kit's capacity markers do not list. Count it as unsupported (a declared capacity limit) rather than an error, so
+# resumes do not retry it and the kit's "five failures without a success" guard does not stop a shard. Both statuses
+# score as unanswered.
+kit_http.CAPACITY_MARKERS = (*kit_http.CAPACITY_MARKERS, "exceeds max_model_len")
 
 suite_dir, base_url, model, out, K = sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4]), int(sys.argv[5])
 rows_file = sys.argv[6] if len(sys.argv) > 6 else None
