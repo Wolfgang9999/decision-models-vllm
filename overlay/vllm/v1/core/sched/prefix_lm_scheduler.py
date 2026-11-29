@@ -3,7 +3,9 @@
 """Prefix caching for PrefixLM requests, which send their prefix length in
 `extra_args["prefix_lm_len"]`: salts each prefix's blocks by its digest, as the KV
 of every prefix token depends on the whole prefix, caps hits at the prefix and
-prefills the rest of the prompt in one step."""
+prefills the rest of the prompt in one step: with chunked prefill off, or, for
+hybrid models whose Mamba prefix cache needs chunked scheduling, by scheduling
+a prompt's remainder whole or not at all."""
 
 import copy
 import hashlib
@@ -56,6 +58,21 @@ def _request_prefix_lm_len(request: Request) -> int | None:
 
 
 class PrefixLMScheduler(Scheduler):
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        # Hybrid models schedule chunked with prefix caching, and Scheduler
+        # calls _mamba_block_aligned_split, which keeps prompts whole, only in
+        # Mamba 'align' mode.
+        if (
+            self.has_mamba_layers
+            and self.cache_config.enable_prefix_caching
+            and not self.need_mamba_block_aligned_split
+        ):
+            raise ValueError(
+                f"{type(self).__name__} needs a hybrid model in Mamba 'align' "
+                "cache mode"
+            )
+
     def __new__(cls, *args, **kwargs):
         # Model hooks pick this class before async scheduling is decided, so
         # build the async twin here when the engine runs async.
@@ -63,17 +80,6 @@ class PrefixLMScheduler(Scheduler):
         if cls is PrefixLMScheduler and vllm_config.scheduler_config.async_scheduling:
             cls = PrefixLMAsyncScheduler
         return super().__new__(cls)
-
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        # Scheduler calls _mamba_block_aligned_split only in this mode.
-        if self.cache_config.enable_prefix_caching and not (
-            self.need_mamba_block_aligned_split
-        ):
-            raise ValueError(
-                f"{type(self).__name__} needs a hybrid model in Mamba 'align' "
-                "cache mode"
-            )
 
     def add_request(self, request: Request) -> None:
         params = request.sampling_params
@@ -124,7 +130,13 @@ class PrefixLMScheduler(Scheduler):
         cap = min(prefix_len, request.num_tokens - 1)
         if max_cache_hit_length is not None:
             cap = min(cap, max_cache_hit_length)
-        return super()._get_local_prefix_cache_hit(request, cap)
+        blocks, num_tokens, _, diverged = super()._get_local_prefix_cache_hit(
+            request, cap
+        )
+        # Pin the prefix end, where hits stop, so sparse retention keeps the
+        # sliding-window blocks before it; Mamba alignment would end a step there.
+        junction = 0 if self.has_mamba_layers else prefix_len
+        return blocks, num_tokens, junction, diverged
 
     def _mamba_block_aligned_split(
         self,

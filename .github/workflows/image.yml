@@ -1,8 +1,8 @@
 name: image
 on:
   push:
-    branches: [main, release-v2, hopper-fa3]
-    paths: [Dockerfile, overlay/**, install_overlay.py, .github/workflows/image.yml]
+    branches: [main, groundhog]
+    paths: [Dockerfile, overlay/**, install_overlay.py, tuned/**, .github/workflows/image.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,9 +26,24 @@ jobs:
         run: |
           IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}
           PIN=$(python3 -c "import json; print(json.load(open('overlay/manifest.json'))['vllm_commit'])")
-          # :latest only from main; other branches get :<branch> (e.g. :groundhog).
-          if [ "$GITHUB_REF_NAME" = main ]; then MOVING=latest; else MOVING=${GITHUB_REF_NAME//\//-}; fi
-          docker build -t $IMAGE:$MOVING -t $IMAGE:vllm-${PIN:0:9}-${GITHUB_SHA::7} .
-          docker run --rm --entrypoint python3 $IMAGE:$MOVING -c "import vllm.model_executor.models.qwen3_5_slot, vllm.v1.core.sched.prefix_lm_scheduler; print('overlay import ok')"
-          docker inspect --format 'entrypoint={{json .Config.Entrypoint}}' $IMAGE:$MOVING
+          SHA=vllm-${PIN:0:9}-${GITHUB_SHA::7}
+          # main: :latest (every model; :groundhog is an alias) and :groundhog-w8a8; other branches: :<branch>[-w8a8].
+          if [ "$GITHUB_REF_NAME" = main ]; then
+            MOVING="-t $IMAGE:latest -t $IMAGE:groundhog"; W8A8="-t $IMAGE:groundhog-w8a8"
+          else
+            B=${GITHUB_REF_NAME//\//-}; MOVING="-t $IMAGE:$B"; W8A8="-t $IMAGE:$B-w8a8"
+          fi
+          # vLLM prunes old nightly images from Docker Hub: keep a copy of the pinned base in this package and fall
+          # back to it when the upstream tag is gone.
+          BASE=vllm/vllm-openai:nightly-$PIN; MIRROR=$IMAGE:base-nightly-$PIN
+          if docker pull -q $BASE; then
+            docker tag $BASE $MIRROR && docker push -q $MIRROR
+          else
+            echo "upstream $BASE is gone, using the mirror"; docker pull -q $MIRROR && BASE=$MIRROR
+          fi
+          docker build --build-arg BASE_IMAGE=$BASE --target base $MOVING -t $IMAGE:$SHA .
+          docker build --build-arg BASE_IMAGE=$BASE --target groundhog-w8a8 $W8A8 -t $IMAGE:$SHA-w8a8 .
+          docker run --rm --entrypoint sh $IMAGE:$SHA-w8a8 -c 'echo VLLM_TUNED_CONFIG_FOLDER=$VLLM_TUNED_CONFIG_FOLDER; ls "$VLLM_TUNED_CONFIG_FOLDER"'
+          docker run --rm --entrypoint python3 $IMAGE:$SHA -c "import vllm.model_executor.models.qwen3_5_slot, vllm.model_executor.models.gemma4_slot, vllm.v1.attention.ops.prefix_lm_hd512, vllm.v1.core.sched.prefix_lm_scheduler; print('overlay import ok')"
+          docker inspect --format 'entrypoint={{json .Config.Entrypoint}}' $IMAGE:$SHA
           docker push --all-tags $IMAGE

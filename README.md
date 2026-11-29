@@ -1,7 +1,8 @@
 # Base Labs decision models on vLLM
 
-Serve [joey-1](https://huggingface.co/baselabs/joey-1) and [elephant-1](https://huggingface.co/baselabs/elephant-1)
-with plain `vllm serve` on any recent NVIDIA GPU. The image is `vllm/vllm-openai` (pinned nightly) plus the open pull
+Serve [joey-1](https://huggingface.co/baselabs/joey-1), [elephant-1](https://huggingface.co/baselabs/elephant-1) and
+[groundhog-1](https://huggingface.co/baselabs/groundhog-1) (BF16 and [INT8](https://huggingface.co/divg07/groundhog-1-W8A8),
+[below](#groundhog-1)) with plain `vllm serve` on any recent NVIDIA GPU. The image is `vllm/vllm-openai` (pinned nightly) plus the open pull
 requests these models need, and it picks the fastest attention path for the GPU it runs on.
 
 ```bash
@@ -15,6 +16,99 @@ only the URL changes for existing clients.
 
 > **Status:** support for these models is not in a vLLM release yet. This repo pins a vLLM nightly and adds the open
 > pull requests listed below as a Python-only overlay. When they are released, upstream `vllm serve` will do the same.
+
+## groundhog-1
+
+The image serves [baselabs/groundhog-1](https://huggingface.co/baselabs/groundhog-1) (Gemma-4-26B-A4B
+decision model) and its INT8 W8A8 quantization [divg07/groundhog-1-W8A8](https://huggingface.co/divg07/groundhog-1-W8A8).
+groundhog-1 needs two open PRs:
+[vllm#69478](https://github.com/vllm-project/vllm/pull/69478) (Gemma 4 slot decision models: bison-1, groundhog-1) and
+[vllm#70518](https://github.com/vllm-project/vllm/pull/70518) (two-pass head_dim-512 PrefixLM attention on A100).
+
+| Image | For |
+| --- | --- |
+| `ghcr.io/wolfgang9999/decision-models-vllm:latest` (alias `:groundhog`) | BF16 `baselabs/groundhog-1`, and joey-1 / elephant-1 |
+| `ghcr.io/wolfgang9999/decision-models-vllm:groundhog-w8a8` | INT8 `divg07/groundhog-1-W8A8`: the same image plus the A100 fused-MoE config tuned for its INT8 experts (`VLLM_TUNED_CONFIG_FOLDER` is set in the image). Use it only for the INT8 checkpoint: INT8 and BF16 experts resolve the same config file name. |
+
+Immutable tags `vllm-70b67cf80-<commit>` and `vllm-70b67cf80-<commit>-w8a8` are pushed with every build of `main`.
+
+```bash
+ATTN='{"backend":"TRITON_ATTN","backend_per_kind":{"sliding_window":"FLASH_ATTN"}}'
+
+# INT8 (fastest on A100)
+docker run --gpus '"device=0"' --ipc=host -p 8000:8000 -v ~/.cache/huggingface:/root/.cache/huggingface \
+  ghcr.io/wolfgang9999/decision-models-vllm:groundhog-w8a8 divg07/groundhog-1-W8A8 --served-model-name groundhog-1 \
+  --max-model-len 24576 --gpu-memory-utilization 0.90 --max-num-seqs 64 --language-model-only --attention-config "$ATTN"
+
+# BF16
+docker run --gpus '"device=0"' --ipc=host -p 8000:8000 -v ~/.cache/huggingface:/root/.cache/huggingface \
+  ghcr.io/wolfgang9999/decision-models-vllm baselabs/groundhog-1 --served-model-name groundhog-1 \
+  --max-model-len 24576 --gpu-memory-utilization 0.90 --max-num-seqs 64 --language-model-only --attention-config "$ATTN"
+```
+
+- `--attention-config` keeps the 5 head_dim-512 full-attention layers on the Triton backend, where vllm#70518's
+  two-pass kernel takes their PrefixLM prefill, and runs the 25 sliding-window layers on FlashAttention-2.
+- `--language-model-only` serves text states (the vision tower is not loaded).
+- 24,576 tokens is what one A100 80GB fits for a one-step prefill next to the weights; longer requests are refused, not
+  truncated. Run one server per GPU and scale with replicas: throughput saturates at 2 concurrent requests.
+
+### Results: stock vLLM vs this image, one A100 80GB PCIe
+
+64 requests built from the public BEV Decision Mix test split (`bench/build_bev_inputs.py`: ~13.2k-token states, 11
+questions each), every state cold (fresh nonce per window), Triton caches warm, all 64 requests at each concurrency.
+Stock = vLLM nightly `70b67cf8` + vllm#69478 only, default attention backend, `--max-model-len 24576
+--gpu-memory-utilization 0.90 --max-num-seqs 64`.
+
+| Concurrency | stock BF16: decisions/s, p50 / p95 | this image, BF16 | this image, INT8 W8A8 |
+| ---: | ---: | ---: | ---: |
+| 1 | 6.58, 1.67 / 1.74 s | **10.62**, 1.04 / 1.09 s | **11.77**, 0.92 / 0.96 s |
+| 2 | 6.80, 3.23 / 3.36 s | **11.24**, 1.95 / 2.02 s | **12.77**, 1.72 / 1.78 s |
+| 4 | 6.81, 6.45 / 6.61 s | **11.32**, 3.88 / 3.95 s | **12.85**, 3.41 / 3.52 s |
+| 8 | 6.81, 12.86 / 13.03 s | **11.27**, 7.75 / 7.82 s | **12.84**, 6.80 / 6.87 s |
+| 16 | 6.78, 25.63 / 26.00 s | **11.17**, 15.48 / 15.67 s | **12.70**, 13.59 / 13.76 s |
+| peak vs stock | 1.00x | **1.66x** | **1.89x** |
+
+Accuracy is unchanged. On the BEV test sample (2,136 states, 4,015 questions; `bench/groundhog/bev_accuracy.py`):
+
+| | stock BF16 | this image, BF16 | this image, INT8 W8A8 |
+| --- | ---: | ---: | ---: |
+| accuracy | 79.90% | 80.05% | 80.35% |
+| Brier score | 0.2727 | 0.2730 | 0.2727 |
+| decisions whose top option differs from stock | – | 1.49% | 3.14% |
+
+On the [Jev Decision Index](https://huggingface.co/spaces/multimodalart/jev-decision-index) 0.3 public suite (140,178
+requests, kit `apolinario/decision-index@25c6ec7`, our own run, not a board submission), this image scores a public
+index of 73.76 in BF16 and 73.67 in INT8 W8A8; 2.02% of 312,319 decisions change their top option between the two.
+Per-benchmark results: `results/groundhog-a100/decision-index/`. How to rerun everything: `bench/groundhog/README.md`.
+
+Where the time goes (BF16, profile of 8 requests at concurrency 4): stock spends about two thirds of GPU time in
+attention, most of it in the 5 head_dim-512 layers (Triton unified attention at ~25 TFLOP/s). vllm#70518 runs that prefill as two GEMM-shaped passes
+(QKᵀ with a per-tile softmax epilogue, then PV) at ~125 TFLOP/s through the paged cache; after it, fused MoE and the
+dense GEMMs are about half of the remaining time, which INT8 W8A8 shortens on the dense side.
+
+### Moving joey-1 and elephant-1 to this image (A100 80GB, 2026-11-29)
+
+`:latest` moved from vLLM nightly `be47189f` (#63114, #65186 and #65222 as an overlay) to nightly `70b67cf8` with
+the groundhog-1 PRs. Both were served with plain `vllm serve baselabs/<model> --max-num-seqs 64
+--gpu-memory-utilization 0.85` and driven by `bench/grid_bench.py` on public BEV inputs (`bench/build_bev_inputs.py`);
+peak decisions/s over concurrency 1, 4 and 16:
+
+| Model, state, questions | before (`be47189f`) | now (`70b67cf8`) |
+| --- | ---: | ---: |
+| joey-1, 4k tokens, 11 | 116.9 | 120.4 |
+| joey-1, 4k tokens, 44 | 161.5 | 160.4 |
+| joey-1, 13.2k tokens, 11 | 27.9 | 28.4 |
+| joey-1, 13.2k tokens, 44 | 61.7 | 62.5 |
+| joey-1, 13.2k state asked in 3 requests | 24.8 | 24.8 |
+| elephant-1, 4k tokens, 11 | 32.7 | 32.6 |
+| elephant-1, 4k tokens, 44 | 39.6 | 39.6 |
+| elephant-1, 13.2k tokens, 11 | 6.9 | 6.9 |
+| elephant-1, 13.2k tokens, 44 | 15.0 | 15.1 |
+| elephant-1, 13.2k state asked in 3 requests | 6.6 | 6.6 |
+
+Answers on byte-identical requests: joey-1 0.47% of 24,816 decisions change their top option (mean probability
+difference 0.0023), elephant-1 0.63% of 8,118 (0.0039), both within BF16 run-to-run noise. groundhog-1 on the same
+build: BF16 10.60 decisions/s at concurrency 1 (11.19 at 2), INT8 W8A8 11.95 (12.88), unchanged from the table above.
 
 ## Results at a glance
 
@@ -241,27 +335,33 @@ returns a calibrated probability for every answer option. Nothing is generated, 
 
 ### Pull requests included
 
+The image is vLLM nightly `70b67cf8` plus the open PRs below, combined on one branch,
+[Wolfgang9999/vllm:decision-models](https://github.com/Wolfgang9999/vllm/tree/decision-models); `overlay/` is
+generated from it with `tools/make_overlay.py`.
+
 | PR | What | State |
 |---|---|---|
-| [vllm#63114](https://github.com/vllm-project/vllm/pull/63114) | model, PrefixLM scheduler, `/v1/systemone` | open |
-| [vllm#65186](https://github.com/vllm-project/vllm/pull/65186) | Triton GDN prefill checkpoints (prefix cache on SM 8.x) | open |
+| [vllm#63114](https://github.com/vllm-project/vllm/pull/63114) | joey-1 / elephant-1 model, PrefixLM scheduler, `/v1/systemone` | merged (in the nightly) |
+| [vllm#65186](https://github.com/vllm-project/vllm/pull/65186) | Triton GDN prefill checkpoints (prefix cache on SM 8.x) | merged (in the nightly) |
+| [vllm#46558](https://github.com/vllm-project/vllm/pull/46558) | FlashInfer native mm-prefix attention | merged (in the nightly) |
+| [vllm#69478](https://github.com/vllm-project/vllm/pull/69478) | Gemma 4 slot decision models (groundhog-1, bison-1) | open |
+| [vllm#70518](https://github.com/vllm-project/vllm/pull/70518) | two-pass head_dim-512 PrefixLM prefill on SM 8.0 (groundhog-1's full-attention layers) | open |
 | [vllm#65222](https://github.com/vllm-project/vllm/pull/65222) | PrefixLM prefill on FlashAttention-2 (SM 8.x) and FlashAttention-3 (SM 9.x) inside the Triton backend | open |
-| [vllm#46558](https://github.com/vllm-project/vllm/pull/46558) | FlashInfer native mm-prefix attention | merged |
 
-`overlay/vllm/v1/attention/backends/triton_attn.py` is #65222's file as submitted. The rest of the overlay is #63114
-and #65186 plus the changes it takes to combine them on current vLLM main and serve every GPU well. Those changes edit
-#63114's code, so they are proposed there rather than in a separate PR
+#70518 and #65222 add their paths at the same point of `triton_attn.py`; the branch keeps both (head_dim 512 on SM 8.0
+-> two-pass kernel, head_dim <= 256 -> FA2/FA3). On top, one commit carries this repo's serving defaults, which were
+proposed on #63114 but are not in its merged version
 ([comment on #63114](https://github.com/vllm-project/vllm/pull/63114#issuecomment-6825498326)):
 
-- #63114 still checks `use_v2_model_runner`, which main removed with Model Runner V1 (#63373); the check is dropped.
-- #63114 keeps prefix caching when the Triton GDN backend exports checkpoints (#65186).
-- #63114 accepts FlashInfer and FlashAttention (FA4) besides Triton, flags the model as a PrefixLM so they apply its
-  mask, and picks the backend per GPU (Triton on SM 8.x/9.x, FA4 on SM 10.x, FlashInfer on SM 11.x/12.x).
-- vLLM's rule that forces unchunked multimodal input for PrefixLM models is skipped for this text-only model, whose
-  hybrid prefix cache needs chunked scheduling.
-- The model is served text-only unless `--limit-mm-per-prompt` is given, so a plain `vllm serve` does not load or
-  profile the vision tower.
+- joey-1 / elephant-1 keep prefix caching with the Triton GDN backend (it exports checkpoints since #65186) and then
+  schedule chunked, as the Mamba prefix cache needs; the PrefixLM scheduler schedules a prompt's remainder whole or
+  keeps it waiting, so no step cuts a PrefixLM block.
+- joey-1 / elephant-1 pick the PrefixLM attention per GPU: Triton on SM 8.x/9.x (FA2/FA3 prefill via #65222), FA4 on
+  SM 10.x and FlashInfer on SM 11.x/12.x with their native mask; vLLM's rule that forces unchunked multimodal input is
+  skipped for these text-only models.
 - The prefill step budget defaults to at least 32,768 tokens.
+- The slot decision models (joey-1, elephant-1, groundhog-1, bison-1) are served text-only unless
+  `--limit-mm-per-prompt` is given, so a plain `vllm serve` does not load or profile the vision tower.
 
 `overlay/manifest.json` lists every file and the SHA256 of the pinned vLLM file it replaces; `install_overlay.py`
 refuses to apply on any other build.

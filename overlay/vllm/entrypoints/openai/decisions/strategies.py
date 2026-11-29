@@ -74,7 +74,7 @@ def common_prefix_len(prompts: Sequence[Sequence[int]]) -> int:
     return len(shortest)
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadContext:
     engine_client: EngineClient
     online_renderer: OnlineRenderer
@@ -83,7 +83,7 @@ class ReadContext:
     default_chat_template_kwargs: dict[str, Any]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DecisionLimits:
     max_questions: int
     max_options: int
@@ -92,14 +92,14 @@ class DecisionLimits:
     labeled: bool = True
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class JointSlot:
     canvas: int
     width: int
     position: int
 
 
-@dataclass
+@dataclass(slots=True)
 class QuestionRead:
     probs: list[float]
     label_mass: float
@@ -156,12 +156,16 @@ class ReadStrategy(ABC):
     def __init__(self, context: ReadContext):
         self.context = context
 
+    def _media_io_kwargs(self) -> dict[str, dict[str, Any]]:
+        model_config = self.context.engine_client.model_config
+        return model_config.get_multimodal_config().media_io_kwargs
+
     @cached_property
     def _connector(self) -> MediaConnector:
         model_config = self.context.engine_client.model_config
         return MEDIA_CONNECTOR_REGISTRY.load(
             envs.VLLM_MEDIA_CONNECTOR,
-            media_io_kwargs=model_config.get_multimodal_config().media_io_kwargs,
+            media_io_kwargs=self._media_io_kwargs(),
             allowed_local_media_path=model_config.allowed_local_media_path,
             allowed_media_domains=model_config.allowed_media_domains,
         )
@@ -282,6 +286,11 @@ class NextTokenStrategy(ReadStrategy):
         # read() currently renders only images into the user turn.
         if context.engine_client.model_config.supports_multimodal_inputs:
             self.modalities = frozenset({"image"})
+
+    def _media_io_kwargs(self) -> dict[str, dict[str, Any]]:
+        # The images are resized with Pillow and passed on as `image_pil` parts.
+        kwargs = super()._media_io_kwargs()
+        return kwargs | {"image": kwargs.get("image", {}) | {"image_backend": "pil"}}
 
     def _tokenizer(self) -> TokenizerLike:
         return self.context.online_renderer.renderer.get_tokenizer()
@@ -827,7 +836,7 @@ class LiquidStrategy(NextTokenStrategy):
             ask = f"{q.instructions}{sides}\n\nReply with yes or no only."
         elif q.type.name == "score":
             legend = "\n".join(
-                f"{label} {o.name}" for label, o in zip(q.labels, q.options)
+                f"{label} {o.text}" for label, o in zip(q.labels, q.options)
             )
             ask = (
                 f"{q.instructions}\n\n{legend}\n\n"
@@ -1102,7 +1111,11 @@ class JointSchemaStrategy(ReadStrategy):
         result = None
         async for result in self.context.engine_client.encode(  # noqa: B007
             engine_input,
-            PoolingParams(task="token_classify", extra_kwargs={"joint_schema": schema}),
+            PoolingParams(
+                task="token_classify",
+                use_activation=True,
+                extra_kwargs={"joint_schema": schema},
+            ),
             f"{request_id}-0",
             lora_request=lora_request,
             trace_headers=trace_headers,
@@ -1449,7 +1462,7 @@ class D3Strategy(ReadStrategy):
 
 
 class SlotLMStrategy(NextTokenStrategy):
-    """Slot-readout models: one PrefixLM request per question on ``slot_prompt``."""
+    """Slot-readout models: one PrefixLM request per question on `slot_prompt`."""
 
     MAX_SCORE_LEVELS = 10
     #: The most options the checkpoint was trained to read in one question.
@@ -1466,9 +1479,12 @@ class SlotLMStrategy(NextTokenStrategy):
         # read() renders no media, though the base model takes images.
         self.modalities = frozenset()
         self.max_model_len = model_config.max_model_len
-        n_slots = model_config.hf_config.modeling_overrides.get(
-            "n_slots", len(slot_prompt.SLOT_LABELS)
+        hf_config = model_config.hf_config
+        overrides = (
+            getattr(hf_config, "baseten_modeling_overrides", None)
+            or hf_config.modeling_overrides
         )
+        n_slots = overrides.get("n_slots", len(slot_prompt.SLOT_LABELS))
         # Each slot label's own token must also be the reply's first token.
         labels = slot_prompt.SLOT_LABELS[:n_slots]
         _, self.slot_ids = reply_label_ids(
@@ -1536,15 +1552,15 @@ class SlotLMStrategy(NextTokenStrategy):
         if q.raw is not None:
             instructions, criteria = q.raw
         else:
-            # Decisions API questions have no raw criteria; options key them
-            # by name.
-            names = [o.name for o in q.options]
-            if len(set(names)) != len(names):
-                raise StructuredDecisionError(
-                    f"question {q.id!r}: option labels must be distinct for this model"
-                )
             instructions = q.instructions
-            criteria = {o.name: o.description for o in q.options}
+            if q.type.name == "score":
+                criteria = [o.text for o in q.options]
+            else:
+                criteria = {o.name: o.description for o in q.options}
+            if len(set(criteria)) != len(q.options):
+                raise StructuredDecisionError(
+                    f"question {q.id!r}: options must be distinct for this model"
+                )
         return slot_prompt.render_suffix(q.type.name, instructions, criteria)
 
     async def read(
@@ -1629,6 +1645,7 @@ READ_STRATEGIES: dict[str, type[ReadStrategy]] = {
     "D3ForSequenceClassification": D3Strategy,
     "Gemma4ForCausalLM": NextTokenStrategy,
     "Gemma4ForConditionalGeneration": NextTokenStrategy,
+    "Gemma4ForSlotDecision": SlotLMStrategy,
     "Gemma4UnifiedForConditionalGeneration": NextTokenStrategy,
     "Lfm2VlForConditionalGeneration": LiquidStrategy,
     "Qwen3ForCausalLM": NextTokenStrategy,

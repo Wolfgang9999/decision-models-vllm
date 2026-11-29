@@ -1,0 +1,12 @@
+== stock (stock_bev.jsonl): acc 0.7990  brier 0.2727  logloss 0.4914  n=4015  errors=0  score_mae=0.545
+   choice  acc 0.8352  brier 0.2387  logloss 0.4535  n=1663
+   noul    acc 0.8565  brier 0.2033  logloss 0.3268  n=1491
+   score   acc 0.6295  brier 0.4587  logloss 0.8497  n=861
+== ours_bf16 (ours_bf16_bev.jsonl): acc 0.8005  brier 0.2730  logloss 0.4915  n=4015  errors=0  score_mae=0.544
+   choice  acc 0.8340  brier 0.2382  logloss 0.4523  n=1663
+   noul    acc 0.8605  brier 0.2041  logloss 0.3271  n=1491
+   score   acc 0.6318  brier 0.4594  logloss 0.8517  n=861
+== ours_int8 (ours_int8_bev.jsonl): acc 0.8035  brier 0.2727  logloss 0.4909  n=4015  errors=0  score_mae=0.541
+   choice  acc 0.8322  brier 0.2403  logloss 0.4554  n=1663
+   noul    acc 0.8659  brier 0.2023  logloss 0.3238  n=1491
+   score   acc 0.6400  brier 0.4571  logloss 0.8488  n=861
