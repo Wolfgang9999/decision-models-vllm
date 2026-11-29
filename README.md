@@ -1,7 +1,8 @@
 # Base Labs decision models on vLLM
 
 Serve [joey-1](https://huggingface.co/baselabs/joey-1) and [elephant-1](https://huggingface.co/baselabs/elephant-1)
-with plain `vllm serve` on any recent NVIDIA GPU. The image is `vllm/vllm-openai` (pinned nightly) plus the open pull
+with plain `vllm serve` on any recent NVIDIA GPU, and, on this `groundhog` branch,
+[groundhog-1](https://huggingface.co/baselabs/groundhog-1) in BF16 and INT8 ([below](#groundhog-1-this-branch)). The image is `vllm/vllm-openai` (pinned nightly) plus the open pull
 requests these models need, and it picks the fastest attention path for the GPU it runs on.
 
 ```bash
@@ -16,14 +17,77 @@ only the URL changes for existing clients.
 > **Status:** support for these models is not in a vLLM release yet. This repo pins a vLLM nightly and adds the open
 > pull requests listed below as a Python-only overlay. When they are released, upstream `vllm serve` will do the same.
 
-> **Branch `groundhog` (image `ghcr.io/wolfgang9999/decision-models-vllm:groundhog`):** vLLM nightly `70b67cf8` plus
-> [vllm#69478](https://github.com/vllm-project/vllm/pull/69478) (Gemma 4 slot decision models: bison-1, groundhog-1)
-> and [vllm#70518](https://github.com/vllm-project/vllm/pull/70518) (two-pass head_dim-512 PrefixLM attention on A100).
-> It serves [baselabs/groundhog-1](https://huggingface.co/baselabs/groundhog-1) and the INT8
-> [divg07/groundhog-1-W8A8](https://huggingface.co/divg07/groundhog-1-W8A8). On A100:
-> `--language-model-only --max-model-len 24576 --attention-config '{"backend":"TRITON_ATTN","backend_per_kind":{"sliding_window":"FLASH_ATTN"}}'`,
-> and for the INT8 checkpoint `VLLM_TUNED_CONFIG_FOLDER=<model dir>/vllm_moe_config`. joey-1 and elephant-1 run on
-> this image too, but without #65222's FlashAttention-2 prefill; use `:latest` for them.
+## groundhog-1 (this branch)
+
+Branch `groundhog` serves [baselabs/groundhog-1](https://huggingface.co/baselabs/groundhog-1) (Gemma-4-26B-A4B
+decision model) and its INT8 W8A8 quantization [divg07/groundhog-1-W8A8](https://huggingface.co/divg07/groundhog-1-W8A8).
+The image is vLLM nightly `70b67cf8` plus two open PRs:
+[vllm#69478](https://github.com/vllm-project/vllm/pull/69478) (Gemma 4 slot decision models: bison-1, groundhog-1) and
+[vllm#70518](https://github.com/vllm-project/vllm/pull/70518) (two-pass head_dim-512 PrefixLM attention on A100).
+
+| Image | For |
+| --- | --- |
+| `ghcr.io/wolfgang9999/decision-models-vllm:groundhog` | BF16 `baselabs/groundhog-1` |
+| `ghcr.io/wolfgang9999/decision-models-vllm:groundhog-w8a8` | INT8 `divg07/groundhog-1-W8A8`: the same image plus the A100 fused-MoE config tuned for its INT8 experts (`VLLM_TUNED_CONFIG_FOLDER` is set in the image). Use it only for the INT8 checkpoint: INT8 and BF16 experts resolve the same config file name. |
+
+Immutable tags `vllm-70b67cf80-<commit>` and `vllm-70b67cf80-<commit>-w8a8` are pushed with every build.
+
+```bash
+ATTN='{"backend":"TRITON_ATTN","backend_per_kind":{"sliding_window":"FLASH_ATTN"}}'
+
+# INT8 (fastest on A100)
+docker run --gpus '"device=0"' --ipc=host -p 8000:8000 -v ~/.cache/huggingface:/root/.cache/huggingface \
+  ghcr.io/wolfgang9999/decision-models-vllm:groundhog-w8a8 divg07/groundhog-1-W8A8 --served-model-name groundhog-1 \
+  --max-model-len 24576 --gpu-memory-utilization 0.90 --max-num-seqs 64 --language-model-only --attention-config "$ATTN"
+
+# BF16
+docker run --gpus '"device=0"' --ipc=host -p 8000:8000 -v ~/.cache/huggingface:/root/.cache/huggingface \
+  ghcr.io/wolfgang9999/decision-models-vllm:groundhog baselabs/groundhog-1 --served-model-name groundhog-1 \
+  --max-model-len 24576 --gpu-memory-utilization 0.90 --max-num-seqs 64 --language-model-only --attention-config "$ATTN"
+```
+
+- `--attention-config` keeps the 5 head_dim-512 full-attention layers on the Triton backend, where vllm#70518's
+  two-pass kernel takes their PrefixLM prefill, and runs the 25 sliding-window layers on FlashAttention-2.
+- `--language-model-only` serves text states (the vision tower is not loaded).
+- 24,576 tokens is what one A100 80GB fits for a one-step prefill next to the weights; longer requests are refused, not
+  truncated. Run one server per GPU and scale with replicas: throughput saturates at 2 concurrent requests.
+
+### Results: stock vLLM vs this branch, one A100 80GB PCIe
+
+64 requests built from the public BEV Decision Mix test split (`bench/build_bev_inputs.py`: ~13.2k-token states, 11
+questions each), every state cold (fresh nonce per window), Triton caches warm, all 64 requests at each concurrency.
+Stock = vLLM nightly `70b67cf8` + vllm#69478 only, default attention backend, `--max-model-len 24576
+--gpu-memory-utilization 0.90 --max-num-seqs 64`.
+
+| Concurrency | stock BF16: decisions/s, p50 / p95 | this branch, BF16 | this branch, INT8 W8A8 |
+| ---: | ---: | ---: | ---: |
+| 1 | 6.58, 1.67 / 1.74 s | **10.62**, 1.04 / 1.09 s | **11.77**, 0.92 / 0.96 s |
+| 2 | 6.80, 3.23 / 3.36 s | **11.24**, 1.95 / 2.02 s | **12.77**, 1.72 / 1.78 s |
+| 4 | 6.81, 6.45 / 6.61 s | **11.32**, 3.88 / 3.95 s | **12.85**, 3.41 / 3.52 s |
+| 8 | 6.81, 12.86 / 13.03 s | **11.27**, 7.75 / 7.82 s | **12.84**, 6.80 / 6.87 s |
+| 16 | 6.78, 25.63 / 26.00 s | **11.17**, 15.48 / 15.67 s | **12.70**, 13.59 / 13.76 s |
+| peak vs stock | 1.00x | **1.66x** | **1.89x** |
+
+Accuracy is unchanged. On the BEV test sample (2,136 states, 4,015 questions; `bench/groundhog/bev_accuracy.py`):
+
+| | stock BF16 | this branch, BF16 | this branch, INT8 W8A8 |
+| --- | ---: | ---: | ---: |
+| accuracy | 79.90% | 80.05% | 80.35% |
+| Brier score | 0.2727 | 0.2730 | 0.2727 |
+| decisions whose top option differs from stock | – | 1.49% | 3.14% |
+
+On the [Jev Decision Index](https://huggingface.co/spaces/multimodalart/jev-decision-index) 0.3 public suite (140,178
+requests, kit `apolinario/decision-index@25c6ec7`, our own run, not a board submission), this branch scores a public
+index of 73.76 in BF16 and 73.67 in INT8 W8A8; 2.02% of 312,319 decisions change their top option between the two.
+Per-benchmark results: `results/groundhog-a100/decision-index/`. How to rerun everything: `bench/groundhog/README.md`.
+
+Where the time goes (BF16, profile of 8 requests at concurrency 4): stock spends about two thirds of GPU time in
+attention, most of it in the 5 head_dim-512 layers (Triton unified attention at ~25 TFLOP/s). vllm#70518 runs that prefill as two GEMM-shaped passes
+(QKᵀ with a per-tile softmax epilogue, then PV) at ~125 TFLOP/s through the paged cache; after it, fused MoE and the
+dense GEMMs are about half of the remaining time, which INT8 W8A8 shortens on the dense side.
+
+joey-1 and elephant-1 also load on these images, but without #65222's FlashAttention-2 prefill; use `:latest` (branch
+`main`) for them.
 
 ## Results at a glance
 
